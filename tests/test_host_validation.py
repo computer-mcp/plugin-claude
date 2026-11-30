@@ -1,17 +1,22 @@
 """Source-driver boundaries and inert native peer; no host build or vendor calls."""
 import argparse
+import errno
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+
+from support import process_alive
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('validate_host', ROOT / 'scripts/validate_host.py')
@@ -146,12 +151,73 @@ class SourceDriverTests(unittest.TestCase):
             root = Path(temp)
             driver.run_process([sys.executable, '-c', 'print(1)'], root, dict(os.environ), root/'ok', 2)
             self.assertEqual((root/'ok').read_text().strip(), '1')
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, 'Command exited 3'):
                 driver.run_process([sys.executable, '-c', 'raise SystemExit(3)'], root, dict(os.environ), root/'failure', 2)
-            with self.assertRaises(TimeoutError):
+            with self.assertRaisesRegex(TimeoutError, 'exceeded its deadline'):
                 driver.run_process([sys.executable, '-c', 'import time;time.sleep(30)'], root, dict(os.environ), root/'timeout', .1)
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, '32 MiB output bound'):
                 driver.run_process([sys.executable, '-c', 'import sys;sys.stdout.write("x"*(33*1024*1024))'], root, dict(os.environ), root/'overflow', 3)
+
+    def test_exit_during_group_signal_preserves_overflow_and_reaps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            command = [sys.executable, '-c', '\n'.join((
+                'from pathlib import Path',
+                'import sys, time',
+                'sys.stdout.write("x"*(33*1024*1024))',
+                'sys.stdout.flush()',
+                'while not Path("release").exists(): time.sleep(.01)',
+            ))]
+
+            def exit_before_signal(pgid, sig):
+                self.assertEqual(sig, signal.SIGKILL)
+                (root/'release').touch()
+                deadline = time.monotonic() + 2
+                flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+                while os.waitid(os.P_PID, pgid, flags) is None:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.01)
+                raise PermissionError(errno.EPERM, 'group has only a zombie')
+
+            with patch.object(driver.os, 'killpg', side_effect=exit_before_signal) as killpg:
+                with self.assertRaisesRegex(RuntimeError, '^Command exceeded its 32 MiB output bound$'):
+                    driver.run_process(command, root, dict(os.environ), root/'overflow', 3)
+            self.assertEqual(killpg.call_count, 1)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(killpg.call_args.args[0], os.WNOHANG)
+
+    def test_denied_group_signal_reports_live_members_and_reaps_leader(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            command = [sys.executable, '-c', 'import time; time.sleep(30)']
+            denied = PermissionError(errno.EPERM, 'signal denied')
+            with patch.object(driver.os, 'killpg', side_effect=denied) as killpg:
+                with self.assertRaisesRegex(RuntimeError, 'exceeded its deadline.*cleanup failed') as failure:
+                    driver.run_process(command, root, dict(os.environ), root/'timeout', .1)
+            self.assertIs(failure.exception.__cause__, denied)
+            self.assertEqual(killpg.call_count, 1)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(killpg.call_args.args[0], os.WNOHANG)
+
+    def test_exited_leader_pins_group_until_descendant_is_terminated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            command = [sys.executable, '-c', '\n'.join((
+                'import subprocess, sys',
+                'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])',
+                'print(child.pid)',
+            ))]
+            signal_group = os.killpg
+
+            def signal_before_reaping(pgid, sig):
+                status = os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                self.assertEqual(status.si_pid, pgid)
+                signal_group(pgid, sig)
+
+            with patch.object(driver.os, 'killpg', side_effect=signal_before_reaping):
+                with self.assertRaisesRegex(RuntimeError, 'left live descendants'):
+                    driver.run_process(command, root, dict(os.environ), root/'descendant', 3)
+            self.assertFalse(process_alive(int((root/'descendant').read_text())))
 
     def test_cli_help_and_missing_inputs(self):
         command = [sys.executable, str(ROOT/'scripts/validate_host.py')]

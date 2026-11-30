@@ -110,6 +110,39 @@ def validate_locations(host, plugin, output):
         raise ValueError("Output must be a new external directory")
 
 
+def group_has_live_members(pgid):
+    report = subprocess.run(
+        ["/bin/ps", "-ax", "-o", "pgid=,stat="], capture_output=True,
+        text=True, check=True, timeout=1)
+    if report.stderr:
+        raise RuntimeError(f"Cannot inspect the command group: {report.stderr.strip()}")
+    for line in report.stdout.splitlines():
+        group, state = line.split()
+        if int(group) == pgid and not state.startswith("Z"):
+            return True
+    return False
+
+
+def retire_group(pgid):
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            # Darwin can report EPERM when the last member exits before delivery.
+            if group_has_live_members(pgid):
+                raise
+            return
+        if not group_has_live_members(pgid):
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Command group still has live members after SIGKILL")
+        # A process can fork while the kernel is walking the group.
+        time.sleep(0.05)
+
+
 def run_process(command, cwd, environment, log, timeout):
     """Bound execution/output and reap the driver-owned command group on every exit."""
     with log.open("wb") as stream:
@@ -118,29 +151,42 @@ def run_process(command, cwd, environment, log, timeout):
             stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + timeout
         failure = None
+        group_live = True
         try:
-            while process.poll() is None:
-                if time.monotonic() >= deadline:
+            # Keep the session leader unreaped until the last group operation.
+            wait_flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+            while True:
+                exited = os.waitid(os.P_PID, process.pid, wait_flags) is not None
+                if not exited and time.monotonic() >= deadline:
                     raise TimeoutError("Command exceeded its deadline")
                 if log.stat().st_size > 32 * 1024 * 1024:
                     raise RuntimeError("Command exceeded its 32 MiB output bound")
+                if exited:
+                    group_live = group_has_live_members(process.pid)
+                    break
                 time.sleep(0.05)
-            if process.returncode:
-                raise RuntimeError(f"Command exited {process.returncode}; inspect {log}")
         except BaseException as error:
             failure = error
         finally:
             try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
-                pass
-            else:
-                os.killpg(process.pid, signal.SIGKILL)
-                if failure is None:
-                    failure = RuntimeError("Command left descendants; its group was terminated")
-            process.wait()
-        if failure:
+                try:
+                    if group_live:
+                        retire_group(process.pid)
+                except BaseException:
+                    # Group retirement can fail even when the direct child is signalable.
+                    process.kill()
+                    raise
+                finally:
+                    returncode = process.wait(timeout=2)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                earlier = f"{failure}; " if failure is not None else ""
+                raise RuntimeError(f"{earlier}Command cleanup failed: {error}") from error
+        if failure is not None:
             raise failure
+        if returncode:
+            raise RuntimeError(f"Command exited {returncode}; inspect {log}")
+        if group_live:
+            raise RuntimeError("Command left live descendants after its leader exited")
         if log.stat().st_size > 32 * 1024 * 1024:
             raise RuntimeError("Command exceeded its 32 MiB output bound")
 
