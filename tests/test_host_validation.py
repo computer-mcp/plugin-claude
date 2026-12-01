@@ -252,15 +252,20 @@ class SourceDriverTests(unittest.TestCase):
                 if destination.name=='host-source':
                     sources = destination/'Tests'/driver.HOST_TEST_TARGET
                     sources.mkdir(parents=True)
-                    for name in driver.HOST_TEST_SOURCES:
-                        (sources/name).write_text('input')
-                    (destination/'Package.swift').touch()
+                    (destination/'Package.swift').write_text('Host manifest')
                 else:
                     for name in driver.INPUTS:
                         path=destination/name; path.parent.mkdir(parents=True,exist_ok=True)
                         path.write_bytes((plugin/name).read_bytes())
-            with patch.object(driver,'verify_source'), patch.object(driver,'export_source',side_effect=export), patch.object(driver,'run_process',side_effect=RuntimeError('test failure')):
-                with self.assertRaises(RuntimeError): driver.run(args)
+
+            def fail_swift(command, cwd, environment, log, timeout):
+                self.assertEqual((cwd/'Package.swift').read_text(), 'Host manifest')
+                self.assertEqual((cwd/'Tests'/driver.HOST_TEST_TARGET/driver.FIXTURE).read_text(), 'input')
+                self.assertEqual(command[command.index('--test-product') + 1], driver.HOST_TEST_TARGET)
+                raise RuntimeError('test failure')
+
+            with patch.object(driver,'verify_source'), patch.object(driver,'export_source',side_effect=export), patch.object(driver,'run_process',side_effect=fail_swift):
+                with self.assertRaisesRegex(RuntimeError, 'test failure'): driver.run(args)
             receipt=json.loads((args.output/'receipt.json').read_text())
             self.assertEqual((receipt['host_sha'],receipt['plugin_sha']),('a'*40,'b'*40))
             self.assertEqual(receipt['status'],'failed')

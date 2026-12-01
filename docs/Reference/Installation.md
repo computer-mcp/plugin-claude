@@ -70,11 +70,11 @@ python3 scripts/validate_host.py \
   --output /absolute/path/to/evidence/claude-host-consumer
 ```
 
-This requires the matched Host macOS test target and its isolated permission and
-lifecycle fixtures, Swift, and Python 3.13+. Native SwiftPM builds the exact Host
-CLI and the companion's existing Host fixtures from the exported snapshot, using
-the Host's resolved dependencies and an isolated scratch path. The companion
-uses an inert vendor fixture and records the selected Python interpreter.
+This requires the matched Host macOS test product, Swift Build through SwiftPM,
+and Python 3.13+. The driver adds the companion to the exported Host test target
+and builds `ComputerMCPMacOSTests` with the Host's manifest and resolved
+dependencies in an isolated scratch path. The companion uses an inert vendor
+fixture and records the selected Python interpreter.
 
 The `all` selector runs both suites serially from one build. The individual
 `source` and `registered-print` selectors remain available for focused runs.

@@ -20,12 +20,6 @@ import time
 
 FIXTURE = "ClaudeSourceIntegrationTests.swift"
 HOST_TEST_TARGET = "ComputerMCPMacOSTests"
-HOST_TEST_SOURCES = (
-    "BuiltinToolCatalogSnapshotTests.swift",
-    "GatewayFixedHostOperationTests.swift",
-    "GatewayManagedHostFixture.swift",
-    "PermissionTestFixtures.swift",
-)
 SOURCE_CASES = {
     "sourceAdmission": {"declarations", "development-registration", "dual-principal", "read-write", "skills"},
     "sourceExecutionLifecycle": {
@@ -241,25 +235,8 @@ def export_source(root, sha, destination, environment, output):
 
 
 def stage_companion(host, fixture):
-    test_sources = host / "Tests" / HOST_TEST_TARGET
-    for name in HOST_TEST_SOURCES:
-        if not (test_sources / name).is_file():
-            raise ValueError(f"Host test fixture is missing: {name}")
-    with (test_sources / FIXTURE).open("xb") as destination:
+    with (host / "Tests" / HOST_TEST_TARGET / FIXTURE).open("xb") as destination:
         destination.write(fixture.read_bytes())
-
-    # SwiftPM filters test execution after building. Narrow the exported build graph
-    # to the companion and its existing Host fixtures, retaining the target's dependencies.
-    with (host / "Package.swift").open("a") as manifest:
-        manifest.write(f"""
-package.products.removeAll {{ $0.name != "computer-mcp" }}
-package.targets.removeAll {{ $0.type == .test && $0.name != "{HOST_TEST_TARGET}" }}
-guard let companionTarget = package.targets.first(where: {{ $0.name == "{HOST_TEST_TARGET}" }}) else {{
-  fatalError("Host is missing {HOST_TEST_TARGET}")
-}}
-companionTarget.sources = {json.dumps([FIXTURE, *HOST_TEST_SOURCES])}
-companionTarget.dependencies.append("computer-mcp-execution-bootstrap")
-""")
 
 
 def validate_evidence(observed, run_id, expected_cases):
@@ -346,9 +323,10 @@ def run(args):
                 "COMPUTER_MCP_CLAUDE_ARCHIVE_SHA256": result["archive_sha256"],
             })
         run_process(
-            ["/usr/bin/swift", "test", "--build-system", "native", "--scratch-path",
+            ["/usr/bin/swift", "test", "--build-system", "swiftbuild", "--scratch-path",
              str(output / "build"), "--force-resolved-versions", "--disable-index-store",
-             "-Xswiftc", "-gnone", "--no-parallel", "--filter", SELECTORS[suite]],
+             "--test-product", HOST_TEST_TARGET, "--disable-xctest",
+             "--no-parallel", "--filter", SELECTORS[suite]],
             host, environment, output / "swift-test.log", args.timeout)
         observed = collect_evidence(evidence, run_id, suite)
         if {name: digest(args.plugin_source / name) for name in INPUTS} != before:
