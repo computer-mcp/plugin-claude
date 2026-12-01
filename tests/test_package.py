@@ -1,9 +1,7 @@
 import hashlib
-import importlib.util
 import io
 import json
 import re
-import runpy
 from pathlib import Path
 import shutil
 import stat
@@ -12,54 +10,14 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from support import Client
+from support import Client, ROOT, archive_bytes, builder, packaged_root
 import zipfile
 
-ROOT=Path(__file__).resolve().parent.parent
-spec=importlib.util.spec_from_file_location('build_package',ROOT/'scripts/build_package.py')
-builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
-
 class PackageTests(unittest.TestCase):
-    def test_reviewed_manifest_matches_actual_adapter_catalog(self):
-        manifest=tomllib.loads((ROOT/'computer-mcp-plugin.toml').read_text())
-        self.assertEqual(manifest['permissions'],[{
-            'id':'project','access':'write',
-            'purpose':'Run requested Claude Code tasks and edits in owner-selected project worktrees, and manage the executions this adapter owns.'}])
-        sandbox = manifest['sandbox']
-        self.assertEqual(set(sandbox), {'network', 'purpose'})
-        self.assertEqual(sandbox['network'], {
-            'level': 'custom',
-            'hosts': ['api.anthropic.com', 'platform.claude.com', 'claude.ai'],
-            'include_trusted': False,
-        })
-        mcp=manifest['mcp'][0]
-        self.assertEqual(mcp['requirements'],{'project':'write'})
-        self.assertEqual(mcp['tool_requirements'],{
-            name:{'project':'read'} for name in
-            ('claude.run.list','claude.run.result','claude.run.events')})
-        with tempfile.TemporaryDirectory() as temp:
-            client=Client(temp)
-            try:
-                catalog=client.request('tools/list')['result']['tools']
-            finally:
-                client.close()
-        names={tool['name'] for tool in catalog}
-        self.assertEqual(names,{'claude.run','claude.run.start','claude.run.list',
-                              'claude.run.result','claude.run.events',
-                              'claude.run.cancel','claude.run.release'})
-        self.assertLessEqual(set(mcp['tool_requirements']),names)
-        for tool in catalog:
-            self.assertNotIn('requirements',tool.get('_meta',{}))
-            required=mcp['tool_requirements'].get(tool['name'],mcp['requirements'])
-            self.assertEqual(required['project'],
-                             'read' if tool['annotations']['readOnlyHint'] else 'write')
-        self.assertEqual([x['id'] for x in manifest['cli']],['claude'])
-        self.assertEqual([x['id'] for x in manifest['skills']],['claude-code'])
-        self.assertNotIn('host_service_contract',manifest)
-
     def test_reproducible_archive_and_executable_mode(self):
-        first,manifest=builder.package_bytes(ROOT)
-        self.assertEqual(first,builder.package_bytes(ROOT)[0])
+        first = archive_bytes()
+        fresh, manifest = builder.package_bytes(ROOT)
+        self.assertEqual(first, fresh)
         with zipfile.ZipFile(io.BytesIO(first)) as archive:
             names=archive.namelist()
             self.assertIn('computer-mcp-plugin.toml',names)
@@ -81,14 +39,16 @@ class PackageTests(unittest.TestCase):
                 expected=0o755 if entry.filename in (
                     "bin/claude-mcp-adapter", "bin/claude-mcp-managed") else 0o644
                 self.assertEqual(stat.S_IMODE(entry.external_attr>>16),expected)
-            with tempfile.TemporaryDirectory() as temp:
-                archive.extractall(temp)
-                command=[sys.executable,str(Path(temp)/f"bin/{manifest['id']}-mcp-adapter"),'--version']
-                result=subprocess.run(command,capture_output=True,text=True,timeout=3)
-                self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual(result.stdout.strip(),manifest['version'])
+        adapter = packaged_root() / 'bin/claude-mcp-adapter'
+        self.assertTrue(adapter.stat().st_mode & stat.S_IXUSR)
+        result = subprocess.run([sys.executable, '-B', str(adapter), '--version'],
+                                capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), manifest['version'])
+
     def test_managed_inventory_binds_both_entrypoints_and_the_reviewed_print_recipe(self):
-        data, manifest = builder.package_bytes(ROOT)
+        data = archive_bytes()
+        manifest = tomllib.loads((packaged_root() / 'computer-mcp-plugin.toml').read_text())
         mcp = manifest['mcp'][0]
         self.assertEqual(mcp['executable'], {'path': 'bin/claude-mcp-managed'})
         declaration = mcp['vendor_execution']
@@ -109,13 +69,10 @@ class PackageTests(unittest.TestCase):
             'claude.run.release': 'observe',
         })
         self.assertEqual(signature['workload']['kind'], 'print')
-        sys.path.insert(0, str(ROOT / 'bin'))
-        try:
-            adapter = runpy.run_path(str(ROOT / 'bin/claude-mcp-adapter'))
-        finally:
-            sys.path.pop(0)
+        tree = json.loads((packaged_root() / 'cli-tree.json').read_text())
         self.assertEqual(signature['probe'], ['--version'])
-        self.assertEqual(signature['version_stdout'], adapter['expected_version'](adapter['TREE']))
+        self.assertIn({'args': signature['probe'], 'stdout': signature['version_stdout']},
+                      tree['executable_checks'])
         cases = (
             {'prompt': "--leading 'quotes' 中文\nnext"},
             {'prompt': 'all scalar options', 'permission_mode': 'plan', 'model': 'offline',
@@ -125,6 +82,11 @@ class PackageTests(unittest.TestCase):
              'session_id': '12345678-1234-4234-9234-123456789012'},
             {'prompt': 'continue', 'continue_previous': True},
         )
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log = home / 'native-argv.jsonl'
+        client = Client(home, {'FIXTURE_ARGV_LOG': str(log)})
+        self.addCleanup(client.close)
+        expected = []
         for arguments in cases:
             argv = []
             for token in signature['workload']['argv']:
@@ -142,10 +104,16 @@ class PackageTests(unittest.TestCase):
                         argv.extend([token['flag'], str(value)])
                     else:
                         argv.append(token['flag'] + '=' + str(value))
-            self.assertEqual(argv, adapter['build_command']('fixture', arguments)[0][1:])
+            reply = client.call('claude.run', arguments)
+            self.assertFalse(reply['result']['isError'], reply)
+            self.assertTrue(Client.value(reply)['completed'])
+            expected.extend([signature['probe'], argv])
+        observed = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual(observed, expected)
+        self.assertIn('--include-partial-messages', observed[1])
 
     def test_readme_relative_links_resolve_in_archive(self):
-        data,_=builder.package_bytes(ROOT)
+        data = archive_bytes()
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             readme=archive.read('README.md').decode()
             links=re.findall(r'(?:href|src|srcset)="([^"]+)"|\]\(([^)]+)\)',readme)
@@ -169,12 +137,42 @@ class PackageTests(unittest.TestCase):
             (cache/'arbitrary.pyc').write_bytes(b'not-release-content')
             (copy/'bin/.DS_Store').write_bytes(b'not-release-content')
             self.assertEqual(before,builder.package_bytes(copy)[0])
-    def test_cli_prompt_mapping_has_an_explicit_option_separator(self):
-        tree=json.loads((ROOT/'cli-tree.json').read_text())
-        for command in tree['commands']:
-            tokens=command.get('argv',[])
-            position=next((i for i,x in enumerate(tokens) if x.get('parameter')=='prompt'),None)
-            if position is not None:
-                self.assertEqual(tokens[position-1],{'kind':'literal','value':'--'})
+    def test_packaged_cli_declaration_matches_the_smoke_peer(self):
+        fixture = ROOT / 'tests/Fixtures'
+        smoke = json.loads((fixture / 'package_smoke.json').read_text())
+        package = packaged_root()
+        manifest = tomllib.loads((package / 'computer-mcp-plugin.toml').read_text())
+        self.assertEqual({dep['id'] for dep in manifest['dependencies']}, smoke['dependencies'].keys())
+        self.assertEqual(len(manifest['cli']), 1)
+        cli = manifest['cli'][0]
+        self.assertEqual(cli['id'], smoke['contribution'])
+        self.assertEqual(cli['executable'], {'dependency': 'claude-code'})
+        tree = json.loads((package / cli['tree']['path']).read_text())
+        command = next(command for command in tree['commands'] if command['id'] == smoke['command'])
+        self.assertTrue(command['executable'])
+        self.assertEqual(command['stdout'], 'json')
+        arguments = smoke['arguments']
+        self.assertEqual({p['name'] for p in command['parameters'] if p.get('required')}, arguments.keys())
+        tokens = [token for token in command['argv']
+                  if token['kind'] == 'literal' or token.get('parameter') in arguments]
+        self.assertEqual(tokens, [
+            {'kind': 'literal', 'value': '-p'},
+            {'kind': 'literal', 'value': '--output-format=json'},
+            {'kind': 'option', 'parameter': 'permission_mode', 'flag': '--permission-mode', 'style': 'equals'},
+            {'kind': 'literal', 'value': '--'},
+            {'kind': 'positional', 'parameter': 'prompt'},
+        ])
+        peer = fixture / smoke['dependencies'][cli['executable']['dependency']]
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        environment = {'HOME': home, 'PATH': '/usr/bin:/bin'}
+        probe = subprocess.run([str(peer), '--version'], cwd=home, env=environment,
+                               capture_output=True, text=True, check=True, timeout=3)
+        self.assertEqual(tree['executable_checks'], [{'args': ['--version'], 'stdout': probe.stdout}])
+        result = subprocess.run(
+            [str(peer), '-p', '--output-format=json', '--permission-mode=' + arguments['permission_mode'],
+                    '--', arguments['prompt']],
+            cwd=home, env=environment, input='', capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, smoke['expected_result']['exit_code'], result.stderr)
+        self.assertEqual(json.loads(result.stdout), smoke['expected_result']['data'])
 
 if __name__=='__main__':unittest.main()

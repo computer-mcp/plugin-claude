@@ -35,16 +35,16 @@ The owner may narrow the list, and Host policy limits still apply. See the
 ## Build
 
 ```sh
-python3 -m unittest discover -s tests -p 'test_*.py' -v
+python3 -B scripts/test_plugin.py dist
 python3 scripts/validate_native.py --executable /absolute/path/to/claude
-python3 scripts/build_package.py /new/output/directory
 ```
 
 The builder produces `claude.zip` and prints an ID/version/SHA-256 receipt. Identical source bytes produce identical archive bytes. It refuses to overwrite a different existing artifact. The archive contains the manifest, reviewed vendor signature and file digests, canonical CLI tree, adapters, Skills, examples, manuals and notices. README images are included at `.github/assets/logo/logo-light.png` and `.github/assets/logo/logo-dark.png`, preserving their relative links. These are the only packaged `.github` files. It excludes tests, build scripts, local evidence, caches and credentials. Only executable entrypoints receive executable mode.
 
-CI runs deterministic fixture tests and packaging. Native validation checks the
-installed version, help and required flags. Authenticated prompt execution can
-consume subscription or API usage and perform vendor actions, so it requires
+The standard suite builds `dist/claude.zip` and exercises its entry points and
+declarations with deterministic vendor and Host channel peers. CI uses that same
+suite to produce its candidate archive. Native validation checks the installed
+version, help and required flags. Authenticated prompt execution requires
 separate authorization.
 
 ## Isolated source interoperability

@@ -8,6 +8,9 @@ import subprocess
 import sys
 import time
 
+if log := os.environ.get('FIXTURE_ARGV_LOG'):
+    with Path(log).open('a') as stream:
+        stream.write(json.dumps(sys.argv[1:]) + '\n')
 if sys.argv[1:]==['--version']:
     print('unsupported' if os.environ.get('FIXTURE_WRONG_VERSION') else '2.1.59 (Claude Code)')
     raise SystemExit
@@ -26,6 +29,8 @@ if prompt in ('fork','earlychild'):
     if prompt=='earlychild':result();raise SystemExit
     while True:time.sleep(1)
 elif prompt=='slow':
+    if marker := os.environ.get('FIXTURE_MARKER'):
+        Path(marker).write_text(json.dumps(os.getpid()))
     while True:time.sleep(1)
 elif prompt=='huge':sys.stdout.write('x'*1048577);sys.stdout.flush();time.sleep(120)
 elif prompt=='huge-final':result(value='x'*200000)

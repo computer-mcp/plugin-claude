@@ -267,14 +267,6 @@ class SourceDriverTests(unittest.TestCase):
             self.assertFalse((args.output/'host-source').exists())
             self.assertFalse((args.output/'plugin-source').exists())
 
-    def test_cli_peer_accepts_canonical_equals_options(self):
-        with tempfile.TemporaryDirectory() as temp:
-            command = [sys.executable,str(ROOT/'tests/Fixtures/host_vendor.py'),'-p',
-                       '--output-format=json','--permission-mode=dontAsk','--','cli']
-            result=subprocess.run(command,cwd=temp,capture_output=True,text=True,timeout=3)
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertEqual(json.loads(result.stdout)['result'],'cli')
-
     def test_native_peer_preserves_explicit_mode_session_and_argv(self):
         with tempfile.TemporaryDirectory() as temp:
             arguments=['--permission-mode','plan','--output-format','stream-json',

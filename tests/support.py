@@ -1,27 +1,59 @@
 """Bounded MCP fixture client. No vendor account or model is used."""
+import atexit
+from functools import lru_cache
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import selectors
 import subprocess
 import sys
+import tempfile
 import time
-import tomllib
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-VENDOR = tomllib.loads((ROOT / 'computer-mcp-plugin.toml').read_text())['id']
+VENDOR = 'claude'
+spec = importlib.util.spec_from_file_location('build_package', ROOT / 'scripts/build_package.py')
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+
+
+@lru_cache(maxsize=1)
+def archive_bytes():
+    archive = os.environ.get('CLAUDE_TEST_ARCHIVE')
+    return Path(archive).read_bytes() if archive else builder.package_bytes(ROOT)[0]
+
+
+@lru_cache(maxsize=1)
+def packaged_root():
+    stage = tempfile.TemporaryDirectory()
+    atexit.register(stage.cleanup)
+    root = Path(stage.name)
+    with zipfile.ZipFile(io.BytesIO(archive_bytes())) as archive:
+        archive.extractall(root)
+        for entry in archive.infolist():
+            (root / entry.filename).chmod(entry.external_attr >> 16 & 0o777)
+    return root
+
 
 class Client:
-    def __init__(self, directory, environment=None, command=None, *, pass_fds=()):
-        env = dict(os.environ) if command is None else {}
+    def __init__(self, directory, environment=None, command=None, *, pass_fds=(), initialize=True):
+        env = {
+            'PATH': os.pathsep.join((str(Path(sys.executable).parent), '/usr/bin', '/bin')),
+            'HOME': str(directory), 'PYTHONDONTWRITEBYTECODE': '1',
+            'CLAUDE_CODE_EXECUTABLE': str(ROOT / 'tests/Fixtures/vendor.py'),
+        }
         env.update(environment or {})
-        env['CURSOR_AGENT_EXECUTABLE' if VENDOR=='cursor' else 'CLAUDE_CODE_EXECUTABLE'] = str(ROOT/'tests/Fixtures/vendor.py')
-        self.process = subprocess.Popen(command or [sys.executable,str(ROOT/f'bin/{VENDOR}-mcp-adapter')],cwd=directory,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,pass_fds=pass_fds)
+        command = command or [sys.executable, '-B', str(packaged_root() / 'bin/claude-mcp-adapter')]
+        self.process = subprocess.Popen(command,cwd=directory,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,pass_fds=pass_fds)
         self.buffer = bytearray()
         self.serial = 1
         self.saved = {}
-        self.initialization = self.request('initialize',{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
-        self.send({'jsonrpc':'2.0','method':'notifications/initialized'})
+        if initialize:
+            self.initialization = self.request('initialize',{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
+            self.send({'jsonrpc':'2.0','method':'notifications/initialized'})
     def send(self, value):
         self.process.stdin.write(json.dumps(value).encode()+b'\n');self.process.stdin.flush()
     def receive(self, timeout=10):

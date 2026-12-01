@@ -1,7 +1,6 @@
 """Exercise the packaged Claude adapter against a deterministic private-channel peer."""
 
 import base64
-import io
 import json
 import os
 from pathlib import Path
@@ -11,16 +10,17 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 import uuid
-import zipfile
 
-from support import Client, ROOT
-from test_package import builder
+from support import Client, packaged_root
 
 CAPABILITY = 'io.github.computer-mcp/vendor-execution-v1'
 ORIGIN = 'io.github.computer-mcp/work-invocation'
 NATIVE_SESSION = '12345678-1234-4234-9234-123456789012'
+FINAL = {'type': 'result', 'subtype': 'success', 'is_error': False,
+         'result': 'deterministic final', 'session_id': NATIVE_SESSION}
 
 
 class HostPeer:
@@ -79,13 +79,16 @@ class HostPeer:
             if options.get('hold'):
                 return {'result': {'eof': False}}
             after = request['after']
-            event = {'type': 'result', 'subtype': 'success', 'is_error': False,
-                     'result': options.get('text', 'deterministic final'), 'session_id': NATIVE_SESSION}
-            frame = json.dumps(event).encode() + b'\n'
-            chunks = [frame[:19], frame[19:]]
-            if after < len(chunks) and not run['retired']:
+            events = options.get('frames', [dict(FINAL, result=options.get('text', FINAL['result']))])
+            output = b''.join(
+                (event if isinstance(event, bytes) else json.dumps(event).encode()) + b'\n'
+                for event in events)
+            chunks = [chunk for chunk in (output[:19], output[19:]) if chunk]
+            if after < len(chunks):
                 return {'result': {'cursor': after + 1,
                                    'data': base64.b64encode(chunks[after]).decode()}}
+            if 'read_error' in options:
+                return {'error': options['read_error']}
             return {'result': {'eof': True}}
         elif op == 'retire':
             assert request['child'] == run['workload']
@@ -117,12 +120,10 @@ class HostPeer:
 class ManagedArchiveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        stage = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(stage.cleanup)
-        cls.root = Path(stage.name)
-        with zipfile.ZipFile(io.BytesIO(builder.package_bytes(ROOT)[0])) as archive:
-            archive.extractall(cls.root)
-        cls.adapter = cls.root / 'bin/claude-mcp-managed'
+        cls.root = packaged_root()
+        cls.manifest = tomllib.loads((cls.root / 'computer-mcp-plugin.toml').read_text())
+        cls.contribution, = cls.manifest['mcp']
+        cls.adapter = cls.root / cls.contribution['executable']['path']
 
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -176,6 +177,86 @@ os.execv(sys.executable, [sys.executable, '-B', *sys.argv[2:]])
             sys.executable, '-B', str(self.root / 'bin/claude-mcp-adapter')])
         self.addCleanup(client.close)
         self.assertNotIn('experimental', client.initialization['result']['capabilities'])
+
+    def test_reviewed_manifest_matches_the_packaged_managed_catalog(self):
+        manifest = self.manifest
+        self.assertEqual([(row['id'], row['access']) for row in manifest['permissions']],
+                         [('project', 'write')])
+        self.assertEqual(set(manifest['sandbox']), {'network', 'purpose'})
+        self.assertEqual(manifest['sandbox']['network'], {
+            'level': 'custom',
+            'hosts': ['api.anthropic.com', 'platform.claude.com', 'claude.ai'],
+            'include_trusted': False,
+        })
+        self.assertEqual([row['id'] for row in manifest['skills']], ['claude-code'])
+        self.assertNotIn('host_service_contract', manifest)
+        self.assertEqual(self.contribution['id'], 'stream')
+        self.assertEqual(self.contribution['requirements'], {'project': 'write'})
+        expected = {
+            'claude.run': 'full-shell', 'claude.run.start': 'full-shell',
+            'claude.run.list': 'read-only', 'claude.run.result': 'read-only',
+            'claude.run.events': 'read-only', 'claude.run.cancel': 'destructive',
+            'claude.run.release': 'destructive',
+        }
+        overrides = self.contribution['tool_requirements']
+        self.assertEqual(overrides, {
+            name: {'project': 'read'} for name, risk in expected.items() if risk == 'read-only'
+        })
+        client, _ = self.open()
+        tools = client.request('tools/list')['result']['tools']
+        self.assertCountEqual([tool['name'] for tool in tools], expected.keys())
+        for tool in tools:
+            metadata = tool['_meta']
+            self.assertNotIn('requirements', metadata)
+            risk = expected[tool['name']]
+            self.assertEqual(metadata['io.github.computer-mcp/risk'], risk)
+            self.assertEqual(tool['annotations']['readOnlyHint'], risk == 'read-only')
+            self.assertEqual(tool['annotations']['destructiveHint'], risk in {'destructive', 'full-shell'})
+
+    def test_later_stream_and_cleanup_failures_preserve_the_first_native_result(self):
+        client, host = self.open()
+        first = dict(FINAL, extension={'unknown': True})
+        overflow = [{'type': 'assistant', 'text': str(i)} for i in range(300)]
+        for options, error in (
+            ({'frames': [first, b'not-json']}, 'invalid_vendor_response'),
+            ({'frames': [first, FINAL]}, 'invalid_vendor_response'),
+            ({'frames': [first, *overflow], 'read_error': 'cancelled'}, 'cancelled'),
+            ({'frames': [first], 'read_error': 'timeout', 'uncertain': True}, 'timeout'),
+        ):
+            with self.subTest(error=error, uncertain=options.get('uncertain', False)):
+                origin = str(uuid.uuid4())
+                host.options[origin] = options
+                reply = self.call(client, '', {'prompt': 'final then failure'}, origin=origin)
+                self.assertTrue(reply['result']['isError'])
+                result = Client.value(reply)
+                self.assertEqual(result['error']['code'], error)
+                self.assertEqual(result['final_event'], first)
+                self.assertTrue(result['completed'])
+                if options.get('uncertain'):
+                    self.assertEqual(result['cleanup_error']['code'], 'cleanup_unconfirmed')
+                else:
+                    self.assertTrue(result['cleanup_confirmed'])
+
+    def test_native_finals_require_typed_outcomes_and_retain_error_extensions(self):
+        client, host = self.open()
+        for event in (
+            {'type': 'result', 'is_error': False}, dict(FINAL, session_id=None),
+            dict(FINAL, subtype=4), dict(FINAL, subtype='error_max_turns'),
+            dict(FINAL, result={'not': 'text'}),
+        ):
+            with self.subTest(event=event):
+                origin = str(uuid.uuid4())
+                host.options[origin] = {'frames': [event]}
+                reply = self.call(client, '', {'prompt': 'invalid final'}, origin=origin)
+                self.assertTrue(reply['result']['isError'])
+                self.assertEqual(Client.value(reply)['error']['code'], 'invalid_vendor_response')
+        origin = str(uuid.uuid4())
+        error = dict(FINAL, subtype='error_during_execution', is_error=True, errors=['native failure'])
+        del error['result']
+        host.options[origin] = {'frames': [error]}
+        reply = self.call(client, '', {'prompt': 'native error'}, origin=origin)
+        self.assertTrue(reply['result']['isError'])
+        self.assertEqual(Client.value(reply)['final_event'], error)
 
     def test_preserves_native_exit_and_final_event_when_receipt_is_uncertain(self):
         client, host = self.open()

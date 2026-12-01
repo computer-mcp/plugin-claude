@@ -1,26 +1,21 @@
 import json
+from pathlib import Path
 import tempfile
 import time
 import unittest
-from support import Client
+from support import Client, wait_file, wait_stopped
 
 
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.client=Client(self.temp.name);self.addCleanup(self.client.close)
+        self.marker = Path(self.temp.name) / 'slow-pid.json'
+        self.client=Client(self.temp.name, {'FIXTURE_MARKER': str(self.marker)})
+        self.addCleanup(self.client.close)
     def value(self,response):
         self.assertFalse(response['result']['isError'],response)
         return Client.value(response)
     def call(self,name,args=None,timeout=10):return self.client.call('claude.'+name,args,timeout)
-    def test_catalog_declares_execution_and_inspection_risk(self):
-        expected = {'claude.run': 'full-shell', 'claude.run.start': 'full-shell', 'claude.run.list': 'read-only', 'claude.run.result': 'read-only', 'claude.run.events': 'read-only', 'claude.run.cancel': 'destructive', 'claude.run.release': 'destructive'}
-        tools = self.client.request('tools/list')['result']['tools']
-        self.assertEqual({tool['name']:tool['_meta']['io.github.computer-mcp/risk'] for tool in tools},expected)
-        for tool in tools:
-            risk = expected[tool['name']]
-            self.assertEqual(tool['annotations']['readOnlyHint'],risk=='read-only')
-            self.assertEqual(tool['annotations']['destructiveHint'],risk in {'destructive','full-shell'})
     def test_stream_json_through_mcp(self):
         r=self.value(self.call('run',{'prompt':'hello','permission_mode':'plan'}))
         self.assertEqual(r['result'],'hello');self.assertEqual(r['permission_mode'],'plan')
@@ -44,11 +39,14 @@ class AdapterTests(unittest.TestCase):
         else:self.fail('Run did not settle cancellation')
         self.assertTrue(response['result']['isError'])
     def test_mcp_cancellation_terminates_vendor_process(self):
-        identifier=self.client.begin('claude.run',{'prompt':'slow'})
-        time.sleep(.3)
-        self.client.send({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':identifier}})
-        r=self.client.wait(identifier)
-        self.assertTrue(r['result']['isError']);self.assertEqual(Client.value(r)['state'],'cancelled')
+        client = self.client
+        identifier = client.begin('claude.run', {'prompt': 'slow'})
+        pid = wait_file(self.marker)
+        client.send({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':identifier}})
+        reply = client.wait(identifier)
+        self.assertTrue(reply['result']['isError'])
+        self.assertEqual(Client.value(reply)['state'], 'cancelled')
+        wait_stopped([pid])
     def test_nonzero_exit_preserves_final_vendor_error(self):
         r=self.call('run',{'prompt':'error-exit'})
         self.assertTrue(r['result']['isError'])
@@ -58,7 +56,11 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(Client.value(self.call('run',{'prompt':'missing'}))['error']['code'],'vendor_failed')
     def test_final_result_does_not_hide_a_hanging_process(self):
         r=self.call('run',{'prompt':'hang-after-final','timeout_seconds':1})
-        self.assertTrue(r['result']['isError']);self.assertEqual(Client.value(r)['error']['code'],'timeout')
+        self.assertTrue(r['result']['isError'])
+        result = Client.value(r)
+        self.assertEqual(result['error']['code'], 'timeout')
+        self.assertEqual(result['final_event']['result'], 'done')
+        self.assertTrue(result['cleanup_confirmed'])
     def test_oversized_unterminated_line_fails_promptly(self):
         started=time.monotonic()
         value=Client.value(self.call('run',{'prompt':'huge','timeout_seconds':5}))

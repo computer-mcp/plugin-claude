@@ -2,11 +2,10 @@
 
 Read the [architecture](docs/Architecture/README.md) and [interface contract](docs/Reference/Interface.md). Keep vendor-specific behavior in this repository and preserve the host manifest/CLITree/MCP boundaries.
 
-CI runs these checks on Python 3.13 and 3.14; run them before opening a pull request:
+CI runs the same packaged suite on Python 3.13 and 3.14. Run it before opening a pull request:
 
 ```sh
-python3 -m unittest discover -s tests -p 'test_*.py' -v
-python3 scripts/build_package.py /new/output/directory
+python3 -B scripts/test_plugin.py dist
 ```
 
 CI also runs `python3 tests/check_runtime_rejection.py` on Python 3.11 and 3.12 to confirm that unsupported interpreters are refused. When changing the native interface, inspect the matching real executable and run `scripts/validate_native.py --executable PATH`. Never use authenticated model calls as ordinary unit tests.
@@ -24,8 +23,8 @@ checkout; follow the installation guide. Its Swift companion needs separate
 serialized host build/runtime acceptance. A lint pass is not that evidence.
 Run `python3 scripts/validate_host.py --help` for the source driver and
 `python3 scripts/validate_archive.py --help` for the separate archive check.
-Do not choose a moving host reference or substitute archive results for provider
-approval, container, worktree or revocation evidence.
+Use the pinned Host revision for provider approval, container, worktree and
+revocation evidence.
 
 
 Update the `mcp.vendor_execution.files` digests when a reviewed adapter input
