@@ -40,7 +40,10 @@ SUITES = {
     "all": {**SOURCE_CASES, REGISTERED_TEST: REGISTERED_CASES},
 }
 SELECTORS = {
-    suite: r"ClaudeSourceIntegrationTests[./](" + "|".join(tests) + r")(\(\))?$"
+    suite: (
+        rf"^{HOST_TEST_TARGET}\.ClaudeSourceIntegrationTests/("
+        + "|".join(tests) + r")\(\)(?:/|$)"
+    )
     for suite, tests in SUITES.items()
 }
 INPUTS = (

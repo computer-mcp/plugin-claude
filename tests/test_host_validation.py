@@ -126,10 +126,13 @@ class SourceDriverTests(unittest.TestCase):
             'source': source_methods, 'registered-print': [registered_method], 'all': methods,
         }.items():
             selector = re.compile(driver.SELECTORS[suite])
-            for separator in ('.', '/'):
+            for suffix in ('', '/Tests/ClaudeSourceIntegrationTests.swift:10:3'):
                 actual = [method for method in methods if selector.search(
-                    f'ComputerMCPMacOSTests.ClaudeSourceIntegrationTests{separator}{method}()')]
+                    f'ComputerMCPMacOSTests.ClaudeSourceIntegrationTests/{method}(){suffix}')]
                 self.assertCountEqual(actual, expected)
+            self.assertNotRegex(
+                'ComputerMCPMacOSTests.ClaudeSourceIntegrationTests/registeredManagedPrintOther()',
+                selector)
 
     def test_combined_evidence_requires_fresh_fragments_from_both_suites(self):
         source = driver.SOURCE_CASES
