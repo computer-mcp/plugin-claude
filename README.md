@@ -99,14 +99,17 @@ semantics.
 ## Documentation
 
 The [documentation index](docs/README.md) links the architecture, the interface, the installation
-guide and the [release process](docs/Reference/Release.md). To validate a checkout:
+guide and the [release process](docs/Reference/Release.md). On macOS, set
+`COMPUTER_MCP_TEST_HOST` to the provisioned fixture for the pinned Host revision,
+then run:
 
 ```sh
 python3 -B scripts/test_plugin.py dist
 python3 scripts/validate_native.py --executable /absolute/path/to/claude
 ```
 
-Tests use deterministic peers. The source consumer in `scripts/validate_host.py`
+Use `python3 -B scripts/test_plugin.py --plugin-only dist` for the portable
+suite. Tests use deterministic peers. The source consumer in `scripts/validate_host.py`
 takes explicit clean host/plugin paths and full commit SHAs and stages isolated
 snapshots; see the installation guide. The manifest requests provider Project
 write, with MCP caller read overrides for list/result/events. CLI still requires

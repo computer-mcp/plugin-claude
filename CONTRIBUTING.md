@@ -2,11 +2,16 @@
 
 Read the [architecture](docs/Architecture/README.md) and [interface contract](docs/Reference/Interface.md). Keep vendor-specific behavior in this repository and preserve the host manifest/CLITree/MCP boundaries.
 
-CI runs the same packaged suite on Python 3.13 and 3.14. Run it before opening a pull request:
+CI runs the packaged suite on Python 3.13 and 3.14. On macOS, set
+`COMPUTER_MCP_TEST_HOST` to the provisioned smoke fixture for the SHA in
+`.github/computer-mcp-host.sha`, then run:
 
 ```sh
 python3 -B scripts/test_plugin.py dist
 ```
+
+Run `python3 -B scripts/test_plugin.py --plugin-only dist` for the portable
+package and plugin checks.
 
 CI also runs `python3 tests/check_runtime_rejection.py` on Python 3.11 and 3.12 to confirm that unsupported interpreters are refused. When changing the native interface, inspect the matching real executable and run `scripts/validate_native.py --executable PATH`. Never use authenticated model calls as ordinary unit tests.
 

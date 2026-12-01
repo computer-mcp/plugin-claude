@@ -140,18 +140,21 @@ class PackageTests(unittest.TestCase):
     def test_packaged_cli_declaration_matches_the_smoke_peer(self):
         fixture = ROOT / 'tests/Fixtures'
         smoke = json.loads((fixture / 'package_smoke.json').read_text())
+        call = smoke['call']
+        expected = smoke['expected']['structuredContent']['result']
+        self.assertEqual(call['kind'], 'cli')
         package = packaged_root()
         manifest = tomllib.loads((package / 'computer-mcp-plugin.toml').read_text())
-        self.assertEqual({dep['id'] for dep in manifest['dependencies']}, smoke['dependencies'].keys())
+        self.assertEqual({dep['id'] for dep in manifest['dependencies']}, {'claude-code', 'python-runtime'})
         self.assertEqual(len(manifest['cli']), 1)
         cli = manifest['cli'][0]
-        self.assertEqual(cli['id'], smoke['contribution'])
+        self.assertEqual(cli['id'], call['component'])
         self.assertEqual(cli['executable'], {'dependency': 'claude-code'})
         tree = json.loads((package / cli['tree']['path']).read_text())
-        command = next(command for command in tree['commands'] if command['id'] == smoke['command'])
+        command = next(command for command in tree['commands'] if command['id'] == call['tool'])
         self.assertTrue(command['executable'])
         self.assertEqual(command['stdout'], 'json')
-        arguments = smoke['arguments']
+        arguments = call['arguments']
         self.assertEqual({p['name'] for p in command['parameters'] if p.get('required')}, arguments.keys())
         tokens = [token for token in command['argv']
                   if token['kind'] == 'literal' or token.get('parameter') in arguments]
@@ -162,17 +165,17 @@ class PackageTests(unittest.TestCase):
             {'kind': 'literal', 'value': '--'},
             {'kind': 'positional', 'parameter': 'prompt'},
         ])
-        peer = fixture / smoke['dependencies'][cli['executable']['dependency']]
+        peer = [sys.executable, str(fixture / 'host_vendor.py')]
         home = self.enterContext(tempfile.TemporaryDirectory())
         environment = {'HOME': home, 'PATH': '/usr/bin:/bin'}
-        probe = subprocess.run([str(peer), '--version'], cwd=home, env=environment,
+        probe = subprocess.run([*peer, '--version'], cwd=home, env=environment,
                                capture_output=True, text=True, check=True, timeout=3)
         self.assertEqual(tree['executable_checks'], [{'args': ['--version'], 'stdout': probe.stdout}])
         result = subprocess.run(
-            [str(peer), '-p', '--output-format=json', '--permission-mode=' + arguments['permission_mode'],
+            [*peer, '-p', '--output-format=json', '--permission-mode=' + arguments['permission_mode'],
                     '--', arguments['prompt']],
             cwd=home, env=environment, input='', capture_output=True, text=True, timeout=3)
-        self.assertEqual(result.returncode, smoke['expected_result']['exit_code'], result.stderr)
-        self.assertEqual(json.loads(result.stdout), smoke['expected_result']['data'])
+        self.assertEqual(result.returncode, expected['exit_code'], result.stderr)
+        self.assertEqual(json.loads(result.stdout), expected['data'])
 
 if __name__=='__main__':unittest.main()

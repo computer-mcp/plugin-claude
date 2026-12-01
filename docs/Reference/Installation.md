@@ -34,6 +34,11 @@ The owner may narrow the list, and Host policy limits still apply. See the
 
 ## Build
 
+On macOS, point `COMPUTER_MCP_TEST_HOST` at the Host smoke directory provisioned
+for the SHA in `.github/computer-mcp-host.sha`. The standard suite tests the ZIP
+it builds by installing it and calling the advertised `print` command with a
+local Claude fixture.
+
 ```sh
 python3 -B scripts/test_plugin.py dist
 python3 scripts/validate_native.py --executable /absolute/path/to/claude
@@ -41,11 +46,12 @@ python3 scripts/validate_native.py --executable /absolute/path/to/claude
 
 The builder produces `claude.zip` and prints an ID/version/SHA-256 receipt. Identical source bytes produce identical archive bytes. It refuses to overwrite a different existing artifact. The archive contains the manifest, reviewed vendor signature and file digests, canonical CLI tree, adapters, Skills, examples, manuals and notices. README images are included at `.github/assets/logo/logo-light.png` and `.github/assets/logo/logo-dark.png`, preserving their relative links. These are the only packaged `.github` files. It excludes tests, build scripts, local evidence, caches and credentials. Only executable entrypoints receive executable mode.
 
-The standard suite builds `dist/claude.zip` and exercises its entry points and
-declarations with deterministic vendor and Host channel peers. CI uses that same
-suite to produce its candidate archive. Native validation checks the installed
-version, help and required flags. Authenticated prompt execution requires
-separate authorization.
+Use `python3 -B scripts/test_plugin.py --plugin-only dist` for the portable
+package and plugin suite. It exercises the extracted entry points and
+declarations with deterministic vendor and Host channel peers. CI provisions the
+pinned smoke fixture before running the standard suite and uploads the tested
+archive. Native validation checks the installed version, help and required flags.
+Authenticated prompt execution requires separate authorization.
 
 ## Isolated source interoperability
 
