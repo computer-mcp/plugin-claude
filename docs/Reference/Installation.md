@@ -60,25 +60,29 @@ stages snapshots there without editing either checkout.
 python3 scripts/validate_host.py \
   --host-source /absolute/path/to/host-source --host-sha '<full-host-sha>' \
   --plugin-source /absolute/path/to/plugin-source --plugin-sha '<full-plugin-sha>' \
-  --suite registered-print \
-  --output /absolute/path/to/evidence/claude-registered-print
+  --suite all \
+  --output /absolute/path/to/evidence/claude-host-consumer
 ```
 
-This requires the matched host macOS test target and its existing isolated
-permission/lifecycle helpers, Swift, and Python 3.13+. It builds only the exported
-host using native SwiftPM and an isolated scratch path. Native vendor behavior is
-replaced by the inert fixture; the selected Python interpreter is recorded.
+This requires the matched Host macOS test target and its isolated permission and
+lifecycle fixtures, Swift, and Python 3.13+. Native SwiftPM builds the exact Host
+CLI and the companion's existing Host fixtures from the exported snapshot, using
+the Host's resolved dependencies and an isolated scratch path. The companion
+uses an inert vendor fixture and records the selected Python interpreter.
+
+The `all` selector runs both suites serially from one build. The individual
+`source` and `registered-print` selectors remain available for focused runs.
 The registered print selector builds the archive from the pinned plugin snapshot,
 installs and selects it in an isolated Host fixture, and records the archive SHA.
 It exercises stdin EOF, addressed cancellation, a concurrent sibling run,
 native final event and nonzero exit retention, and release. The `source`
 selector exercises development registration, CLI/MCP/Skills, caller and provider
-grants, worktree boundaries, container persistence, revocation and removal. Case evidence must have a fresh nonce, an
-executed test count above zero and the complete exact case set. A passing receipt
-requires command success and source readback as well as case evidence.
+grants, worktree boundaries, container persistence, revocation and removal.
+Each selected test must report its exact case set and the current run nonce.
+A passing receipt also requires Swift test success and clean source readback.
 
-The integration owner serializes Host builds and runs the registered selector
-against the exact Host candidate that defines managed print execution.
+The integration owner serializes Host builds and validates the exact Host
+candidate that defines managed print execution.
 
 ## Isolated archive validation
 

@@ -14,11 +14,9 @@ import Testing
 struct ClaudeSourceIntegrationTests {
   @Test func registeredManagedPrint() async throws {
     let environment = ProcessInfo.processInfo.environment
-    _ = try #require(environment["COMPUTER_MCP_CLAUDE_ARCHIVE"])
-    _ = try #require(environment["COMPUTER_MCP_CLAUDE_ARCHIVE_SHA256"])
-    let source = URL(fileURLWithPath: try #require(environment["COMPUTER_MCP_CLAUDE_PLUGIN"]))
-    let package = try PluginPackage.load(at: source)
-    try await withClaudeHarness(package) { h in
+    let archive = URL(fileURLWithPath: try #require(environment["COMPUTER_MCP_CLAUDE_ARCHIVE"]))
+    let digest = try #require(environment["COMPUTER_MCP_CLAUDE_ARCHIVE_SHA256"])
+    try await withClaudeHarness(try sourceClaudePackage(), archive: (archive, digest)) { h in
       let siblingSession = "12345678-1234-4234-9234-123456789013"
       let failedSession = "12345678-1234-4234-9234-123456789014"
       let a = try claudePayload(
@@ -78,15 +76,12 @@ struct ClaudeSourceIntegrationTests {
       }
       try #require(h.callCount == 3)
     }
-    let evidence = URL(fileURLWithPath: try #require(environment["COMPUTER_MCP_CLAUDE_CASES"]))
-    try JSONSerialization.data(withJSONObject: [
-      "kind": "deterministic", "run_id": try #require(environment["COMPUTER_MCP_CLAUDE_RUN_ID"]),
-      "tests_executed": 1,
-      "cases": [
+    try claudeEvidence(
+      "registeredManagedPrint",
+      [
         "installed-reviewed-archive", "print-stdin-eof", "addressed-retirement",
         "independent-run", "native-final-and-exit", "retained-release",
-      ],
-    ]).write(to: evidence, options: .atomic)
+      ])
   }
 
   @Test func sourceAdmission() async throws {
@@ -162,7 +157,7 @@ struct ClaudeSourceIntegrationTests {
       try #require(h.base.observations.members.count == processesBefore)
       try #require(h.callCount == 0)
     }
-    try sourceClaudeEvidence(
+    try claudeEvidence(
       "sourceAdmission",
       ["declarations", "development-registration", "dual-principal", "read-write", "skills"])
   }
@@ -238,7 +233,7 @@ struct ClaudeSourceIntegrationTests {
       try await claudeDenied(await h.mcp("claude.run.result", ["run_id": .string(id)]))
       try await h.cancelRetained()
     }
-    try sourceClaudeEvidence(
+    try claudeEvidence(
       "sourceExecutionLifecycle",
       [
         "cli", "mcp", "worktree-boundaries", "container-persistence", "continuation",
@@ -270,7 +265,7 @@ struct ClaudeSourceIntegrationTests {
       try await claudeDenied(await h.mcp("claude.run.result", handle))
       try await h.waitForWorkloadExit(workload)
     }
-    try sourceClaudeEvidence("sourceCallerRevocation", ["scoped-revocation"])
+    try claudeEvidence("sourceCallerRevocation", ["scoped-revocation"])
   }
 
   @Test func sourceProviderRevocation() async throws {
@@ -289,7 +284,7 @@ struct ClaudeSourceIntegrationTests {
       try #require(h.callCount == before)
       try await h.waitJoined()
     }
-    try sourceClaudeEvidence("sourceProviderRevocation", ["provider-revocation"])
+    try claudeEvidence("sourceProviderRevocation", ["provider-revocation"])
   }
 
   @Test func sourceHostRemoval() async throws {
@@ -299,7 +294,7 @@ struct ClaudeSourceIntegrationTests {
       try await h.requireWorkloadExit(workload)
       try #require(!FileManager.default.fileExists(atPath: h.worktree.path))
     }
-    try sourceClaudeEvidence("sourceHostRemoval", ["host-removal", "cleanup"])
+    try claudeEvidence("sourceHostRemoval", ["host-removal", "cleanup"])
   }
 }
 
@@ -308,7 +303,7 @@ private func sourceClaudePackage() throws -> PluginPackage {
   return try PluginPackage.load(at: URL(fileURLWithPath: path))
 }
 
-private func sourceClaudeEvidence(_ test: String, _ cases: [String]) throws {
+private func claudeEvidence(_ test: String, _ cases: [String]) throws {
   let environment = ProcessInfo.processInfo.environment
   let output = URL(fileURLWithPath: try #require(environment["COMPUTER_MCP_CLAUDE_CASES"]))
     .deletingLastPathComponent().appendingPathComponent("cases-\(test).json")
@@ -354,10 +349,11 @@ private func claudeDenied(_ operation: @autoclosure () async throws -> JSONValue
 
 private func withClaudeHarness(
   _ package: PluginPackage, caller: String = "write", provider: String = "write", use: Bool = true,
-  skills: Bool = true, operation: (ClaudeHarness) async throws -> Void
+  skills: Bool = true, archive: (url: URL, sha256: String)? = nil,
+  operation: (ClaudeHarness) async throws -> Void
 ) async throws {
   let h = try await ClaudeHarness.make(
-    package, caller: caller, provider: provider, use: use, skills: skills)
+    package, caller: caller, provider: provider, use: use, skills: skills, archive: archive)
   do { try await operation(h) } catch {
     await h.diagnoseFailure()
     do { try await h.close() } catch {
@@ -414,7 +410,8 @@ private final class ClaudeHarness: @unchecked Sendable {
   }
 
   static func make(
-    _ package: PluginPackage, caller: String, provider: String, use: Bool, skills: Bool
+    _ package: PluginPackage, caller: String, provider: String, use: Bool, skills: Bool,
+    archive: (url: URL, sha256: String)?
   ) async throws -> ClaudeHarness {
     let base = try FixedHostFixture(fullAccess: false, lifecycle: true)
     let lifecycle = GatewayStandaloneGenerations(base.runtime)
@@ -464,13 +461,11 @@ private final class ClaudeHarness: @unchecked Sendable {
       let baselinePermissions = try runtime.store.readWithDatabase { _, ledger in
         ledger.permissions(for: .plugin(.package("claude")))
       }
-      let environment = ProcessInfo.processInfo.environment
       let state: PluginStoreSnapshot
       let origin: PluginSource
-      if let archive = environment["COMPUTER_MCP_CLAUDE_ARCHIVE"] {
-        let digest = try #require(environment["COMPUTER_MCP_CLAUDE_ARCHIVE_SHA256"])
+      if let archive {
         let installed = try await store.installArchive(
-          at: URL(fileURLWithPath: archive), expectedSHA256: digest,
+          at: archive.url, expectedSHA256: archive.sha256,
           pluginID: package.manifest.id, version: package.manifest.version,
           hostVersion: PluginVersion(ComputerMCPCLI.version), architecture: PluginHost.architecture,
           storageRoot: base.root.appendingPathComponent("plugins"),
@@ -480,7 +475,7 @@ private final class ClaudeHarness: @unchecked Sendable {
         state = installed.snapshot
         let selected = try #require(state.selectedInstallations["claude"])
         origin = try #require(state.installations.first { $0.id == selected }).source
-        try #require(origin.kind == .artifact && origin.artifactSHA256 == digest)
+        try #require(origin.kind == .artifact && origin.artifactSHA256 == archive.sha256)
       } else {
         state = try await store.registerDevelopment(
           at: package.root, expectedRevision: store.snapshot().revision)

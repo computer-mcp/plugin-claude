@@ -116,35 +116,50 @@ class SourceDriverTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 driver.validate_evidence(dict(valid, **changes), 'fresh', driver.REGISTERED_CASES)
 
-    def test_source_selector_and_evidence_cover_every_independent_test(self):
+    def test_selectors_cover_exactly_their_independent_tests(self):
         fixture = (ROOT / driver.INPUTS[2]).read_text()
-        methods = re.findall(r'@Test func (source\w+)\(', fixture)
-        self.assertCountEqual(methods, driver.SOURCE_CASES.keys())
-        selector = re.compile(driver.SELECTORS['source'])
-        for method in methods:
-            self.assertRegex(f'ComputerMCPMacOSTests.ClaudeSourceIntegrationTests/{method}()', selector)
-        self.assertNotRegex('ClaudeSourceIntegrationTests/registeredManagedPrint()', selector)
+        methods = re.findall(r'@Test func (\w+)\(', fixture)
+        source_methods = [method for method in methods if method.startswith('source')]
+        registered_method = 'registeredManagedPrint'
+        self.assertCountEqual(methods, source_methods + [registered_method])
+        for suite, expected in {
+            'source': source_methods, 'registered-print': [registered_method], 'all': methods,
+        }.items():
+            selector = re.compile(driver.SELECTORS[suite])
+            for separator in ('.', '/'):
+                actual = [method for method in methods if selector.search(
+                    f'ComputerMCPMacOSTests.ClaudeSourceIntegrationTests{separator}{method}()')]
+                self.assertCountEqual(actual, expected)
+
+    def test_combined_evidence_requires_fresh_fragments_from_both_suites(self):
+        source = driver.SOURCE_CASES
+        registered = driver.REGISTERED_CASES
+        tests = {**source, 'registeredManagedPrint': registered}
 
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / 'cases.json'
             report = {'kind': 'deterministic', 'run_id': 'fresh', 'tests_executed': 1}
-            for method, cases in driver.SOURCE_CASES.items():
+            for method, cases in tests.items():
                 output.with_name(f'cases-{method}.json').write_text(
                     json.dumps(dict(report, cases=sorted(cases))))
-            fragment = output.with_name('cases-sourceHostRemoval.json')
-            original = fragment.read_text()
-            fragment.unlink()
-            with self.assertRaises(ValueError):
-                driver.collect_evidence(output, 'fresh', 'source')
-            fragment.write_text(json.dumps(dict(json.loads(original), run_id='stale')))
-            with self.assertRaises(ValueError):
-                driver.collect_evidence(output, 'fresh', 'source')
+            for name in ('sourceHostRemoval', 'registeredManagedPrint'):
+                fragment = output.with_name(f'cases-{name}.json')
+                original = fragment.read_text()
+                fragment.unlink()
+                with self.assertRaises(ValueError):
+                    driver.collect_evidence(output, 'fresh', 'all')
+                fragment.write_text(json.dumps(dict(json.loads(original), run_id='stale')))
+                with self.assertRaises(ValueError):
+                    driver.collect_evidence(output, 'fresh', 'all')
+                fragment.write_text(original)
+            for suite in ('source', 'registered-print'):
+                with self.assertRaises(ValueError):
+                    driver.collect_evidence(output, 'fresh', suite)
             self.assertFalse(output.exists())
-            fragment.write_text(original)
-            combined = driver.collect_evidence(output, 'fresh', 'source')
+            combined = driver.collect_evidence(output, 'fresh', 'all')
             self.assertEqual(combined, json.loads(output.read_text()))
-            self.assertEqual(combined['tests_executed'], len(methods))
-            self.assertCountEqual(combined['cases'], set().union(*driver.SOURCE_CASES.values()))
+            self.assertEqual(combined['tests_executed'], len(tests))
+            self.assertCountEqual(combined['cases'], set().union(*tests.values()))
 
     def test_process_exit_timeout_and_log_bound(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -235,7 +250,11 @@ class SourceDriverTests(unittest.TestCase):
             def export(source, sha, destination, environment, output):
                 destination.mkdir()
                 if destination.name=='host-source':
-                    (destination/'Tests/ComputerMCPMacOSTests').mkdir(parents=True)
+                    sources = destination/'Tests'/driver.HOST_TEST_TARGET
+                    sources.mkdir(parents=True)
+                    for name in driver.HOST_TEST_SOURCES:
+                        (sources/name).write_text('input')
+                    (destination/'Package.swift').touch()
                 else:
                     for name in driver.INPUTS:
                         path=destination/name; path.parent.mkdir(parents=True,exist_ok=True)

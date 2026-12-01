@@ -30,4 +30,4 @@ approval, container, worktree or revocation evidence.
 
 Update the `mcp.vendor_execution.files` digests when a reviewed adapter input
 changes. The package builder verifies them against the archive contents. Use
-`scripts/validate_host.py --suite registered-print` for the exact Host pair.
+`scripts/validate_host.py --suite all` for both suites against the exact Host pair.

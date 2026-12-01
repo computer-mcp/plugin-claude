@@ -19,6 +19,13 @@ import tarfile
 import time
 
 FIXTURE = "ClaudeSourceIntegrationTests.swift"
+HOST_TEST_TARGET = "ComputerMCPMacOSTests"
+HOST_TEST_SOURCES = (
+    "BuiltinToolCatalogSnapshotTests.swift",
+    "GatewayFixedHostOperationTests.swift",
+    "GatewayManagedHostFixture.swift",
+    "PermissionTestFixtures.swift",
+)
 SOURCE_CASES = {
     "sourceAdmission": {"declarations", "development-registration", "dual-principal", "read-write", "skills"},
     "sourceExecutionLifecycle": {
@@ -28,13 +35,19 @@ SOURCE_CASES = {
     "sourceProviderRevocation": {"provider-revocation"},
     "sourceHostRemoval": {"host-removal", "cleanup"},
 }
+REGISTERED_TEST = "registeredManagedPrint"
 REGISTERED_CASES = {
     "installed-reviewed-archive", "print-stdin-eof", "addressed-retirement",
     "independent-run", "native-final-and-exit", "retained-release",
 }
+SUITES = {
+    "source": SOURCE_CASES,
+    "registered-print": {REGISTERED_TEST: REGISTERED_CASES},
+    "all": {**SOURCE_CASES, REGISTERED_TEST: REGISTERED_CASES},
+}
 SELECTORS = {
-    "source": "ClaudeSourceIntegrationTests[./](" + "|".join(SOURCE_CASES) + ")",
-    "registered-print": "ClaudeSourceIntegrationTests.registeredManagedPrint",
+    suite: r"ClaudeSourceIntegrationTests[./](" + "|".join(tests) + r")(\(\))?$"
+    for suite, tests in SUITES.items()
 }
 INPUTS = (
     "computer-mcp-plugin.toml", "cli-tree.json",
@@ -227,6 +240,28 @@ def export_source(root, sha, destination, environment, output):
         archive.unlink(missing_ok=True)
 
 
+def stage_companion(host, fixture):
+    test_sources = host / "Tests" / HOST_TEST_TARGET
+    for name in HOST_TEST_SOURCES:
+        if not (test_sources / name).is_file():
+            raise ValueError(f"Host test fixture is missing: {name}")
+    with (test_sources / FIXTURE).open("xb") as destination:
+        destination.write(fixture.read_bytes())
+
+    # SwiftPM filters test execution after building. Narrow the exported build graph
+    # to the companion and its existing Host fixtures, retaining the target's dependencies.
+    with (host / "Package.swift").open("a") as manifest:
+        manifest.write(f"""
+package.products.removeAll {{ $0.name != "computer-mcp" }}
+package.targets.removeAll {{ $0.type == .test && $0.name != "{HOST_TEST_TARGET}" }}
+guard let companionTarget = package.targets.first(where: {{ $0.name == "{HOST_TEST_TARGET}" }}) else {{
+  fatalError("Host is missing {HOST_TEST_TARGET}")
+}}
+companionTarget.sources = {json.dumps([FIXTURE, *HOST_TEST_SOURCES])}
+companionTarget.dependencies.append("computer-mcp-execution-bootstrap")
+""")
+
+
 def validate_evidence(observed, run_id, expected_cases):
     cases = observed.get("cases")
     if (observed.get("kind") != "deterministic" or observed.get("run_id") != run_id
@@ -245,13 +280,11 @@ def read_case_evidence(path, run_id, expected_cases):
 
 
 def collect_evidence(evidence, run_id, suite):
-    if suite == "registered-print":
-        return read_case_evidence(evidence, run_id, REGISTERED_CASES)
     fragments = {
-        f"cases-{test}.json": cases for test, cases in SOURCE_CASES.items()
+        f"cases-{test}.json": cases for test, cases in SUITES[suite].items()
     }
     if {path.name for path in evidence.parent.glob("cases-*.json")} != fragments.keys():
-        raise ValueError("Source consumer must report evidence for every selected test")
+        raise ValueError("Host consumer must report evidence for exactly the selected tests")
     cases = []
     for name, expected in fragments.items():
         cases.extend(read_case_evidence(evidence.with_name(name), run_id, expected)["cases"])
@@ -282,6 +315,8 @@ def run(args):
         "python": str(Path(sys.executable).resolve()), "python_version": sys.version,
     }
     environment = dict(os.environ)
+    # The companion discovers its worker alongside its own exact Host build.
+    environment.pop("COMPUTER_MCP_TEST_GATEWAY_EXECUTABLE", None)
     # No implicit Claude source, target or evidence selection from the parent session.
     for key in list(environment):
         if key.startswith("COMPUTER_MCP_CLAUDE_"):
@@ -298,12 +333,8 @@ def run(args):
         for name, expected in before.items():
             if digest(plugin / name) != expected:
                 raise ValueError("Exported plugin differs from its source commit")
-        target = host / "Tests/ComputerMCPMacOSTests" / FIXTURE
-        if not target.parent.is_dir():
-            raise ValueError("Host does not provide the required macOS test target")
-        with target.open("xb") as destination:
-            destination.write((plugin / INPUTS[2]).read_bytes())
-        if suite == "registered-print":
+        stage_companion(host, plugin / INPUTS[2])
+        if REGISTERED_TEST in SUITES[suite]:
             packages = output / "package"
             run_process(
                 [sys.executable, "-B", str(plugin / "scripts/build_package.py"), str(packages)],
@@ -316,7 +347,8 @@ def run(args):
             })
         run_process(
             ["/usr/bin/swift", "test", "--build-system", "native", "--scratch-path",
-             str(output / "build"), "--no-parallel", "--filter", SELECTORS[suite]],
+             str(output / "build"), "--force-resolved-versions", "--disable-index-store",
+             "-Xswiftc", "-gnone", "--no-parallel", "--filter", SELECTORS[suite]],
             host, environment, output / "swift-test.log", args.timeout)
         observed = collect_evidence(evidence, run_id, suite)
         if {name: digest(args.plugin_source / name) for name in INPUTS} != before:
