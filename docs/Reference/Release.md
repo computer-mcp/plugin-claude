@@ -155,8 +155,10 @@ per-artifact retention override.
 
 ### Retry
 
-Retry a failed publication with **Re-run failed jobs**. The shared workflow
-reuses the verified bundle or a draft's frozen receipt as described in its
+Retry a failed publication with **Re-run failed jobs**. The publish job can
+reuse the bundle from the successful verification job. A fresh verification
+rebuilds the receipt from the selected CI artifact and compares it with any
+receipt already on the draft. See the shared
 [recovery guide](https://github.com/computer-mcp/github-workflows/blob/master/docs/plugin-release.md#run-and-recover).
 
 For a missed or failed notification, rerun only the notifier job or dispatch:
