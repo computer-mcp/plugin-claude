@@ -1,0 +1,66 @@
+name: Host interoperability
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Plugin ref to verify against its pinned Host commit
+        required: true
+        type: string
+    outputs:
+      commit:
+        description: Plugin commit exercised by the Host suites
+        value: ${{ jobs.verify.outputs.commit }}
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.app/Contents/Developer
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.14'
+      - name: Verify the consumer against pinned Host source
+        id: source
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_ASKPASS: /usr/bin/false
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_ALLOW_PROTOCOL: file:https
+        run: |
+          host_sha=$(cat .github/computer-mcp-host.sha)
+          [[ "$host_sha" =~ ^[0-9a-f]{40}$ && "$host_sha" != 0000000000000000000000000000000000000000 ]]
+          plugin_sha=$(git rev-parse HEAD)
+          [[ "$plugin_sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$plugin_sha" >> "$GITHUB_OUTPUT"
+          host_source="$RUNNER_TEMP/computer-mcp-host"
+          git init "$host_source"
+          git -C "$host_source" -c credential.helper= fetch --no-tags --depth=1 \
+            https://github.com/computer-mcp/computer-mcp.git "$host_sha"
+          git -C "$host_source" checkout --detach "$host_sha"
+          test "$(git -C "$host_source" rev-parse HEAD)" = "$host_sha"
+          sh "scripts/test-interop.sh" "$host_source" "$host_sha" "$RUNNER_TEMP/host-consumer"
+      - name: Retain consumer evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: claude-host-consumer-${{ steps.source.outputs.commit }}
+          path: |
+            ${{ runner.temp }}/host-consumer/receipt.json
+            ${{ runner.temp }}/host-consumer/cases.json
+            ${{ runner.temp }}/host-consumer/cases-*.json
+            ${{ runner.temp }}/host-consumer/*-export.log
+            ${{ runner.temp }}/host-consumer/package-build.log
+            ${{ runner.temp }}/host-consumer/swift-test.log
+          if-no-files-found: ignore
+          retention-days: 14

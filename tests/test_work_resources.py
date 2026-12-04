@@ -7,11 +7,37 @@ import time
 import unittest
 import uuid
 from unittest.mock import Mock, patch
-from test_completion import adapter
-from test_review_regressions import Peer, FINAL
-from support import Client
-from plugin_runtime import CONTINUATION_METADATA, Failure, Job, MCPServer, Process, WORK_INVOCATION, WORK_METADATA, WORK_URI
+import importlib.machinery
+import importlib.util
+import sys
 
+from support import Client, packaged_root
+
+sys.path.insert(0, str(packaged_root() / 'bin'))
+from plugin_runtime import CONTINUATION_METADATA, Failure, Job, MCPServer, Process, WORK_INVOCATION, WORK_METADATA, WORK_URI, encoded
+
+
+loader = importlib.machinery.SourceFileLoader('packaged_adapter', str(packaged_root() / 'bin/claude-mcp-adapter'))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+adapter = importlib.util.module_from_spec(spec)
+loader.exec_module(adapter)
+
+
+FINAL = {'type':'result','subtype':'success','is_error':False,
+         'session_id':'native-session','result':'kept','extension':{'unknown':True}}
+
+class Peer:
+    def __init__(self, frames, cleanup_error=None):
+        self.frames=iter(frames)
+        self.cleanup_error=cleanup_error
+    def end_input(self): pass
+    def read(self, *_):
+        item=next(self.frames,None)
+        return item if isinstance(item,bytes) or item is None else encoded(item)
+    def finish(self, *_):
+        return 0
+    def close(self):
+        if self.cleanup_error: raise self.cleanup_error
 
 class WorkResourceTests(unittest.TestCase):
     def call(self,client,name,arguments=None,origin=None):
@@ -40,6 +66,17 @@ class WorkResourceTests(unittest.TestCase):
         with patch.object(adapter,'verify_version'),patch.object(adapter,'Process',return_value=Peer([FINAL],cleanup_error=cleanup_error)):
             run.work('/unused')
         return run
+
+    def test_cancel_during_admission_never_reserves_native_work(self):
+        claude=adapter.Claude('/unused');job=Job()
+        def resolve(*_):
+            job.cancel()
+            return '/unused'
+        with patch.object(adapter,'resolve_executable',side_effect=resolve),patch.object(adapter.Run,'work') as work:
+            with self.assertRaises(Failure) as error:claude.start({'prompt':'fixture'},job)
+            self.assertEqual(error.exception.code,'cancelled')
+            self.assertEqual(claude.runs,{})
+            work.assert_not_called()
 
     def test_result_capacity_never_evicts_uncertain_cleanup(self):
         claude = adapter.Claude('/unused')

@@ -1,0 +1,24 @@
+{
+  "call": {
+    "kind": "cli",
+    "component": "claude",
+    "tool": "print",
+    "arguments": {"prompt": "--claude-package-smoke", "permission_mode": "plan"}
+  },
+  "expected": {
+    "isError": false,
+    "structuredContent": {
+      "result": {
+        "exit_code": 0,
+        "data": {
+          "type": "result",
+          "subtype": "success",
+          "is_error": false,
+          "result": "--claude-package-smoke",
+          "session_id": "12345678-1234-4234-9234-123456789012",
+          "observed_permission_mode": "plan"
+        }
+      }
+    }
+  }
+}

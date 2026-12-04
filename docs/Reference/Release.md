@@ -3,7 +3,8 @@
 Release status: [CI](https://github.com/computer-mcp/plugin-claude/blob/master/.github/workflows/ci.yml)
 builds candidate archives on pull requests, `master` pushes and manual runs.
 [`release.yml`](https://github.com/computer-mcp/plugin-claude/blob/master/.github/workflows/release.yml)
-implements dry runs and publication; native and host acceptance are manual.
+implements dry runs and publication after the exact-pair Host interoperability
+job passes. The native executable check is manual.
 
 The organization [VERSIONING](https://github.com/computer-mcp/.github/blob/master/VERSIONING.md)
 owns version rules, including tags, version choice and the changelog. This
@@ -47,8 +48,15 @@ are separate evidence classes; see [Installation](Installation.md).
 
 `scripts/build_package.py` verifies the plugin ID, parses the CLI tree, and
 produces the same archive bytes from the same source. Its builder receipt prints
-the ID, version and SHA-256. The release caller passes this builder to the shared
-release workflow.
+the ID, version and SHA-256. CI runs `scripts/test_plugin.py` to validate the
+archive it uploads. The release workflow checks out the selected ref, runs both
+interop suites against its pinned Host commit, then requires the shared release
+builder to build that same plugin commit. The shared workflow verifies source
+and artifact provenance and compares the rebuilt bytes with the CI artifact.
+
+CI runs the dedicated interop job when the diff touches plugin implementation,
+declarations, skills, settings, fixtures or validation infrastructure. Manual CI
+runs and both release modes run it in full.
 
 `bin/plugin_runtime.py` is copied from the organization's canonical runtime.
 The `runtime` job in `ci.yml` verifies its digest against the pinned
@@ -56,8 +64,10 @@ The `runtime` job in `ci.yml` verifies its digest against the pinned
 
 ## Candidate, Acceptance and Publication
 
-Publication depends on the repository's GitHub release immutability setting.
-The shared workflow checks that setting before writing a Release.
+The release workflow verifies the package against the tagged source and accepted
+CI artifact. After the workflow finishes, maintainers can replace release
+attachments under this repository's [versioning policy](https://github.com/computer-mcp/plugin-claude/blob/master/VERSIONING.md).
+Consumers that pin an archive digest must approve the replacement digest.
 
 ### Publish
 
@@ -70,10 +80,8 @@ The shared workflow checks that setting before writing a Release.
    `plugin-release-<run-id>-<attempt>`. Inspect its `assets/` directory for
    `claude.zip`, `release-receipt.json` and `SHA256SUMS`. An untagged dry run
    reports the signed annotated tag still required for publication.
-3. Run the native and isolated host checks in
-   [Installation](Installation.md#isolated-host-interoperability) against that
-   exact `claude.zip`. Keep authenticated execution and production installation
-   results separate from fixture and non-model checks.
+3. Run the native version and help check in the [installation guide](Installation.md#build).
+   Review the exact-pair interop receipt from the dry run for the candidate archive.
 4. Create and push the version tag that [VERSIONING](https://github.com/computer-mcp/.github/blob/master/VERSIONING.md) requires on the accepted commit.
    Record the manual acceptance results and their limits in a draft GitHub
    Release's notes for that tag, targeting the full commit SHA.
@@ -130,10 +138,11 @@ acceptance record.
 
 | Operation | Existing command or explicit manual procedure | Required access |
 | --- | --- | --- |
-| Version update and check | Edit `computer-mcp-plugin.toml`; `python3 -m unittest discover -s tests -p 'test_*.py'` | Local checkout |
-| Candidate validation and build | `ci.yml`; locally `python3 scripts/build_package.py dist` | CI or local checkout |
+| Version update and check | Edit `computer-mcp-plugin.toml`; `python3 -B scripts/test_plugin.py dist` | Local checkout |
+| Candidate validation and build | `ci.yml`; locally `python3 -B scripts/test_plugin.py dist` | CI or local checkout |
 | Native acceptance | `python3 scripts/validate_native.py --executable <claude>` | User-installed native executable |
-| Exact archive host acceptance | `python3 scripts/validate_host.py --host <computer-mcp> --expected-host-version X.Y.Z --archive dist/claude.zip --output <new-evidence-directory>`; see [Installation](Installation.md#isolated-host-interoperability) | Selected host binary and candidate archive |
+| Exact-pair Host interoperability | `host-interop.yml`; locally follow [the source validation procedure](Installation.md#isolated-source-interoperability) | Pinned Host commit and plugin commit |
+| Archive worker acceptance | See [archive validation](Installation.md#isolated-archive-validation) | Selected Host binary and candidate archive |
 | Acceptance and publication | Manual checks above; dispatch `release.yml`, dry run first | Repository Actions; publication also needs a signing key and release write access |
 | Status and interrupted-run recovery | Inspect CI or `release.yml`; follow [Retry](#retry) | Repository Actions |
 | Cleanup | Delete obsolete output and evidence under ignored `dist/`, and `package-receipt.json` | Local checkout |
@@ -146,8 +155,10 @@ per-artifact retention override.
 
 ### Retry
 
-Retry a failed publication with **Re-run failed jobs**. The shared workflow
-reuses the verified bundle or a draft's frozen receipt as described in its
+Retry a failed publication with **Re-run failed jobs**. The publish job can
+reuse the bundle from the successful verification job. A fresh verification
+rebuilds the receipt from the selected CI artifact and compares it with any
+receipt already on the draft. See the shared
 [recovery guide](https://github.com/computer-mcp/github-workflows/blob/master/docs/plugin-release.md#run-and-recover).
 
 For a missed or failed notification, rerun only the notifier job or dispatch:
